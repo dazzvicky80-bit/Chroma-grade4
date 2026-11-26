@@ -1978,7 +1978,9 @@
         return 1.0;
       }
 
+      let isExportRendering = false;
       function applyActiveRenderResolution(forceFull) {
+        if (isExportRendering) return;
         const scale = forceFull ? 1.0 : computeCanvasScale();
         const maxDim = 3840;
         let tw = Math.max(2, Math.round(nativeMediaW * scale));
@@ -2274,6 +2276,7 @@
         const [tw, th] = getTargetExportDims();
         const prevW=glCanvas.width, prevH=glCanvas.height, prevS=splitEnabled, prevB=bypassAll, prevF=falseColorEnabled, prevO=state.mask.overlay, prevN=state.relight.showNormals;
         const prevLoop = currentVideo.loop;
+        isExportRendering = true;
         glCanvas.width=tw; glCanvas.height=th; splitEnabled=false; bypassAll=false; falseColorEnabled=false; state.mask.overlay='none'; state.relight.showNormals=false;
         currentVideo.loop = false;
         renderAbortFlag = false;
@@ -2309,6 +2312,7 @@
           if (progTimer) clearInterval(progTimer);
           currentVideo.removeEventListener('ended', onEnded);
           currentVideo.loop = prevLoop;
+          isExportRendering = false;
           glCanvas.width=prevW; glCanvas.height=prevH; splitEnabled=prevS; bypassAll=prevB; falseColorEnabled=prevF; state.mask.overlay=prevO; state.relight.showNormals=prevN;
           applyActiveRenderResolution(false);
           renderFrame(true);
@@ -2319,6 +2323,12 @@
           if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
         };
 
+        mediaRecorder.onerror = (ev) => {
+          console.error('MediaRecorder error:', ev);
+          renderAbortFlag = true;
+          cleanup();
+          showToast('Video encoder error — try 1080p or 30fps in Export settings');
+        };
         mediaRecorder.onstop = async () => {
           cleanup();
           if (renderAbortFlag || !chunks.length) { showToast('Render cancelled'); return; }
@@ -2497,7 +2507,7 @@
             const okInit = window.AndroidGallery.beginFile(fn, mimeType);
             if (okInit !== 'OK') throw new Error(okInit);
             const buf = new Uint8Array(await blob.arrayBuffer());
-            const chunkBytes = 384 * 1024; // multiple of 3 for clean base64 chunks
+            const chunkBytes = 384 * 1024;
             for (let i = 0; i < buf.length; i += chunkBytes) {
               const slice = buf.subarray(i, Math.min(buf.length, i + chunkBytes));
               let bin = '';
@@ -2509,14 +2519,17 @@
             }
             const fin = window.AndroidGallery.finishFile();
             if (fin && fin.startsWith('OK')) {
-              showToast(`Saved ${label} to Phone Gallery!`);
+              showToast(`Saved ${label} -> Gallery / Files (ChromaGrade)`);
               return;
             }
+            showToast('Gallery Bridge error: ' + fin);
           } catch (err) {
-            console.warn('AndroidGallery save fallback:', err);
+            showToast('Gallery save error: ' + (err && err.message ? err.message : err));
           }
+        } else if (window.Capacitor) {
+          showToast('Old APK detected — rebuild APK with new build-apk.yml for Gallery save');
         }
-        // 2. Mobile Web Share Sheet fallback (lets user Save Video / Save Image directly on mobile)
+        // 2. Mobile Web Share Sheet fallback
         try {
           const fileObj = new File([blob], fn, { type: mimeType });
           if (navigator.canShare && navigator.canShare({ files: [fileObj] })) {
