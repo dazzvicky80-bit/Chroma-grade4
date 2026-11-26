@@ -1,0 +1,18 @@
+{
+  "name": "ChromaGrade Studio 4K",
+  "short_name": "ChromaGrade 4K",
+  "description": "Professional 4K Cinema Color Grading, AI Shot Match, 3D Relight, 35mm Film Simulation & Mask Tracking Studio",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#090a0d",
+  "theme_color": "#090a0d",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "./icon-512.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

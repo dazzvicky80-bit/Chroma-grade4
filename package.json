@@ -1,0 +1,16 @@
+{
+  "name": "chromagrade-studio-4k",
+  "version": "4.0.0",
+  "description": "ChromaGrade Studio 4K \u2014 Android APK Cloud Build Project",
+  "scripts": {
+    "android:init": "npx cap add android && npx cap sync android",
+    "android:open": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/core": "^6.1.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.1.0",
+    "@capacitor/cli": "^6.1.0"
+  }
+}

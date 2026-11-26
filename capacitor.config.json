@@ -1,0 +1,15 @@
+{
+  "appId": "com.chromagrade.studio4k",
+  "appName": "ChromaGrade Studio 4K",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#090a0d",
+    "webContentsDebuggingEnabled": false
+  },
+  "ios": {
+    "backgroundColor": "#090a0d",
+    "contentInset": "always"
+  }
+}
