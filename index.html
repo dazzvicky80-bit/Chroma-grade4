@@ -898,6 +898,21 @@
     </div>
   </div>
 
+    <!-- Video / Image Export Progress Modal -->
+  <div id="renderProgressModal" class="hidden fixed inset-0 z-[60] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-[#12151c] border border-[#2a2f3e] rounded-xl w-full max-w-sm p-4 space-y-3 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold text-white">Rendering Master Output...</span>
+        <span id="renderPctLabel" class="text-xs font-mono text-[#ff7a29]">0%</span>
+      </div>
+      <div class="w-full h-2 bg-[#1e2330] rounded-full overflow-hidden">
+        <div id="renderProgressBar" class="h-full bg-gradient-to-r from-[#ff7a29] to-[#38bdf8] transition-all duration-150" style="width: 0%"></div>
+      </div>
+      <p id="renderStatusMsg" class="text-[11px] text-gray-400">Encoding native frames at full quality...</p>
+      <button id="btnCancelRender" class="w-full py-1.5 rounded-lg bg-[#1d212c] hover:bg-[#2a2f3e] border border-[#32384a] text-[11px] text-gray-300">Cancel Render</button>
+    </div>
+  </div>
+
   <div id="exportModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3">
     <div class="bg-[#12141b] border border-[#2a2f3d] rounded-2xl max-w-md w-full p-4 shadow-2xl space-y-3.5 max-h-[92dvh] overflow-y-auto studio-scroll">
       <div class="flex items-center justify-between">
@@ -2252,26 +2267,92 @@
         vid.onerror = function () { showToast('Could not decode video format — try MP4 or WebM'); };
       }
 
+      let renderAbortFlag = false;
       function recordGradedVideoClip() {
         if (!currentVideo) { showToast('Import a video clip first to render 4K 60fps video'); return; }
         if (typeof MediaRecorder === 'undefined' || !glCanvas.captureStream) { showToast('MediaRecorder unavailable'); return; }
         const [tw, th] = getTargetExportDims();
-        const prevW=glCanvas.width, prevH=glCanvas.height, prevS=splitEnabled, prevB=bypassAll, prevF=falseColorEnabled, prevO=state.mask.overlay;
-        glCanvas.width=tw; glCanvas.height=th; splitEnabled=false; bypassAll=false; falseColorEnabled=false; state.mask.overlay='none';
+        const prevW=glCanvas.width, prevH=glCanvas.height, prevS=splitEnabled, prevB=bypassAll, prevF=falseColorEnabled, prevO=state.mask.overlay, prevN=state.relight.showNormals;
+        const prevLoop = currentVideo.loop;
+        glCanvas.width=tw; glCanvas.height=th; splitEnabled=false; bypassAll=false; falseColorEnabled=false; state.mask.overlay='none'; state.relight.showNormals=false;
+        currentVideo.loop = false;
+        renderAbortFlag = false;
+
+        const progModal = document.getElementById('renderProgressModal');
+        const progBar = document.getElementById('renderProgressBar');
+        const progPct = document.getElementById('renderPctLabel');
+        const progMsg = document.getElementById('renderStatusMsg');
+        if (progModal) progModal.classList.remove('hidden');
+        if (progBar) progBar.style.width = '2%';
+        if (progPct) progPct.textContent = '0%';
+        if (progMsg) progMsg.textContent = `Rendering ${tw}×${th} @ ${exportCfg.fps}fps...`;
+
         const stream = glCanvas.captureStream(exportCfg.fps), chunks = [], bitRate = exportCfg.bps * 1000000;
-        const chosenMime = ['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(m=>MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(m)) || 'video/webm';
+        const mimeCandidates = [
+          'video/mp4;codecs=avc1.42E01E',
+          'video/mp4',
+          'video/webm;codecs=vp9',
+          'video/webm;codecs=vp8',
+          'video/webm'
+        ];
+        const chosenMime = mimeCandidates.find(m => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || 'video/webm';
+        const isMp4 = chosenMime.includes('mp4');
+        const outExt = isMp4 ? 'mp4' : 'webm';
+        const outMime = isMp4 ? 'video/mp4' : 'video/webm';
+
         try { mediaRecorder = new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: bitRate }); }
         catch(e) { mediaRecorder = new MediaRecorder(stream); }
-        mediaRecorder.ondataavailable = ev => { if(ev.data.size>0) chunks.push(ev.data); };
-        mediaRecorder.onstop = () => {
-          glCanvas.width=prevW; glCanvas.height=prevH; splitEnabled=prevS; bypassAll=prevB; falseColorEnabled=prevF; state.mask.overlay=prevO; renderFrame(true);
-          triggerDownload(new Blob(chunks,{type:'video/webm'}), `ChromaGrade_${exportCfg.res}_${exportCfg.fps}fps.webm`);
-          showToast(`Delivered ${tw}×${th} ${exportCfg.fps}fps WebM master!`);
+        mediaRecorder.ondataavailable = ev => { if(ev.data && ev.data.size>0) chunks.push(ev.data); };
+
+        let progTimer = null;
+        const cleanup = () => {
+          if (progTimer) clearInterval(progTimer);
+          currentVideo.removeEventListener('ended', onEnded);
+          currentVideo.loop = prevLoop;
+          glCanvas.width=prevW; glCanvas.height=prevH; splitEnabled=prevS; bypassAll=prevB; falseColorEnabled=prevF; state.mask.overlay=prevO; state.relight.showNormals=prevN;
+          applyActiveRenderResolution(false);
+          renderFrame(true);
+          if (progModal) progModal.classList.add('hidden');
         };
-        currentVideo.currentTime=0; currentVideo.play().catch(()=>{}); mediaRecorder.start();
-        const durMs = Math.min(10000, Math.max(3000, (currentVideo.duration||5)*1000));
-        showToast(`Rendering ${tw}×${th} @ ${exportCfg.fps}fps...`);
-        setTimeout(()=>{ if(mediaRecorder && mediaRecorder.state==='recording') mediaRecorder.stop(); }, durMs);
+
+        const onEnded = () => {
+          if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+        };
+
+        mediaRecorder.onstop = async () => {
+          cleanup();
+          if (renderAbortFlag || !chunks.length) { showToast('Render cancelled'); return; }
+          const outBlob = new Blob(chunks, { type: outMime });
+          const outName = `ChromaGrade_${exportCfg.res}_${exportCfg.fps}fps_${Date.now()}.${outExt}`;
+          await saveMediaDeliverable(outBlob, outName, outMime, `${tw}×${th} ${exportCfg.fps}fps ${outExt.toUpperCase()}`);
+        };
+
+        const btnCancel = document.getElementById('btnCancelRender');
+        if (btnCancel) {
+          btnCancel.onclick = () => {
+            renderAbortFlag = true;
+            if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+            else cleanup();
+          };
+        }
+
+        currentVideo.addEventListener('ended', onEnded);
+        currentVideo.currentTime = 0;
+        currentVideo.play().catch(()=>{});
+        mediaRecorder.start(250);
+
+        const totalDur = Math.max(1, currentVideo.duration || 5);
+        progTimer = setInterval(() => {
+          if (!currentVideo || !mediaRecorder || mediaRecorder.state !== 'recording') return;
+          const pct = Math.min(99, Math.round((currentVideo.currentTime / totalDur) * 100));
+          if (progBar) progBar.style.width = pct + '%';
+          if (progPct) progPct.textContent = pct + '%';
+        }, 120);
+
+        // Safety timeout only if video has no finite duration
+        if (!isFinite(currentVideo.duration) || currentVideo.duration <= 0) {
+          setTimeout(onEnded, 10000);
+        }
       }
 
       function exportGradedImage(mimeType, ext) {
@@ -2279,9 +2360,14 @@
         const prevW=glCanvas.width, prevH=glCanvas.height, prevS=splitEnabled, prevB=bypassAll, prevF=falseColorEnabled, prevO=state.mask.overlay, prevN=state.relight.showNormals;
         glCanvas.width=tw; glCanvas.height=th; splitEnabled=false; bypassAll=false; falseColorEnabled=false; state.mask.overlay='none'; state.relight.showNormals=false;
         renderFrame(false);
-        glCanvas.toBlob(blob => {
-          glCanvas.width=prevW; glCanvas.height=prevH; splitEnabled=prevS; bypassAll=prevB; falseColorEnabled=prevF; state.mask.overlay=prevO; state.relight.showNormals=prevN; renderFrame(false);
-          if(blob){ triggerDownload(blob, `ChromaGrade_${exportCfg.res}_Master.${ext}`); showToast(`Exported ${tw}×${th} ${ext.toUpperCase()}`); }
+        glCanvas.toBlob(async blob => {
+          glCanvas.width=prevW; glCanvas.height=prevH; splitEnabled=prevS; bypassAll=prevB; falseColorEnabled=prevF; state.mask.overlay=prevO; state.relight.showNormals=prevN;
+          applyActiveRenderResolution(false);
+          renderFrame(false);
+          if(blob){
+            const outName = `ChromaGrade_${exportCfg.res}_Master_${Date.now()}.${ext}`;
+            await saveMediaDeliverable(blob, outName, mimeType, `${tw}×${th} ${ext.toUpperCase()}`);
+          }
         }, mimeType, 0.95);
       }
 
@@ -2403,6 +2489,47 @@
 
       function parseCubeFile(text, fileName){const lines=text.split(/\r?\n/);let size=0;const values=[];for(let i=0;i<lines.length;i++){const l=lines[i].trim();if(!l||l.startsWith('#'))continue;if(l.toUpperCase().startsWith('LUT_3D_SIZE')){size=parseInt(l.split(/\s+/)[1],10);continue;}if(/^[A-Za-z_]/.test(l))continue;const p=l.split(/\s+/);if(p.length>=3){const r=parseFloat(p[0]),g=parseFloat(p[1]),b=parseFloat(p[2]);if(isFinite(r)&&isFinite(g)&&isFinite(b))values.push(r,g,b);}}if(!size||values.length<size*size*size*3){showToast('Invalid .cube LUT');return;}const w=size*size,h=size,td=new Uint8Array(w*h*4);let idx=0;for(let b=0;b<size;b++)for(let g=0;g<size;g++)for(let r=0;r<size;r++){const o=(g*w+b*size+r)*4;td[o]=Math.round(clamp01(values[idx++])*255);td[o+1]=Math.round(clamp01(values[idx++])*255);td[o+2]=Math.round(clamp01(values[idx++])*255);td[o+3]=255;}customLut={name:fileName,size,data:td};gl.bindTexture(gl.TEXTURE_2D,lut3dTexture);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,td);document.getElementById('customCubeName').textContent=fileName+' ('+size+'³)';document.getElementById('customCubeBanner').classList.remove('hidden');syncLutUI();renderFrame(true);showToast('Loaded 3D LUT: '+fileName);}
       function exportCurrentGradeAsCube(){if(!gl)return;const size=33,w=size*size,h=size,id=new Uint8Array(w*h*4);for(let b=0;b<size;b++)for(let g=0;g<size;g++)for(let r=0;r<size;r++){const o=(g*w+b*size+r)*4;id[o]=Math.round((r/(size-1))*255);id[o+1]=Math.round((g/(size-1))*255);id[o+2]=Math.round((b/(size-1))*255);id[o+3]=255;}const pW=glCanvas.width,pH=glCanvas.height,pS=splitEnabled,pB=bypassAll,pF=falseColorEnabled,pO=state.mask.overlay,pM=state.nodes.mask,pG=state.film.grain,pV=state.film.vignette,pH2=state.film.halation,pBl=state.film.bloom,pMd=state.primaries.midtoneDetail,pOl=state.cinema.olpf;glCanvas.width=w;glCanvas.height=h;splitEnabled=false;bypassAll=false;falseColorEnabled=false;state.mask.overlay='none';state.nodes.mask=false;state.film.grain=0;state.film.vignette=0;state.film.halation=0;state.film.bloom=0;state.primaries.midtoneDetail=0;state.cinema.olpf=0;gl.bindTexture(gl.TEXTURE_2D,imageTexture);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,id);renderFrame(false);const op=new Uint8Array(w*h*4);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,op);glCanvas.width=pW;glCanvas.height=pH;splitEnabled=pS;bypassAll=pB;falseColorEnabled=pF;state.mask.overlay=pO;state.nodes.mask=pM;state.film.grain=pG;state.film.vignette=pV;state.film.halation=pH2;state.film.bloom=pBl;state.primaries.midtoneDetail=pMd;state.cinema.olpf=pOl;if(mediaType==='image'&&currentImage.naturalWidth)uploadMediaToTexture(currentImage);else if(currentVideo)uploadMediaToTexture(currentVideo);renderFrame(true);const lines=['TITLE "ChromaGrade_Cinema_33"','LUT_3D_SIZE 33','DOMAIN_MIN 0.0 0.0 0.0','DOMAIN_MAX 1.0 1.0 1.0',''];for(let b=0;b<size;b++)for(let g=0;g<size;g++){const fy=(h-1)-g;for(let r=0;r<size;r++){const o=(fy*w+b*size+r)*4;lines.push((op[o]/255).toFixed(6)+' '+(op[o+1]/255).toFixed(6)+' '+(op[o+2]/255).toFixed(6));}}triggerDownload(new Blob([lines.join('\n')],{type:'text/plain'}),'ChromaGrade_Cinema_33.cube');showToast('Exported DaVinci 33³ .cube 3D LUT');}
+      async function saveMediaDeliverable(blob, fn, mimeType, label) {
+        // 1. Native Android APK MediaStore Bridge (saves straight to Phone Gallery -> Movies/ChromaGrade or Pictures/ChromaGrade)
+        if (window.AndroidGallery && typeof window.AndroidGallery.beginFile === 'function') {
+          try {
+            showToast('Saving to Phone Gallery...');
+            const okInit = window.AndroidGallery.beginFile(fn, mimeType);
+            if (okInit !== 'OK') throw new Error(okInit);
+            const buf = new Uint8Array(await blob.arrayBuffer());
+            const chunkBytes = 384 * 1024; // multiple of 3 for clean base64 chunks
+            for (let i = 0; i < buf.length; i += chunkBytes) {
+              const slice = buf.subarray(i, Math.min(buf.length, i + chunkBytes));
+              let bin = '';
+              for (let j = 0; j < slice.length; j += 8192) {
+                bin += String.fromCharCode.apply(null, slice.subarray(j, Math.min(slice.length, j + 8192)));
+              }
+              const res = window.AndroidGallery.appendChunk(btoa(bin));
+              if (res !== 'OK') throw new Error(res);
+            }
+            const fin = window.AndroidGallery.finishFile();
+            if (fin && fin.startsWith('OK')) {
+              showToast(`Saved ${label} to Phone Gallery!`);
+              return;
+            }
+          } catch (err) {
+            console.warn('AndroidGallery save fallback:', err);
+          }
+        }
+        // 2. Mobile Web Share Sheet fallback (lets user Save Video / Save Image directly on mobile)
+        try {
+          const fileObj = new File([blob], fn, { type: mimeType });
+          if (navigator.canShare && navigator.canShare({ files: [fileObj] })) {
+            await navigator.share({ files: [fileObj], title: 'ChromaGrade Studio 4K Export' });
+            showToast(`Exported ${label}!`);
+            return;
+          }
+        } catch (e) {}
+        // 3. Standard Browser Download
+        triggerDownload(blob, fn);
+        showToast(`Delivered ${label}!`);
+      }
+
       function triggerDownload(blob,fn){const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=fn;document.body.appendChild(a);a.click();document.body.removeChild(a);setTimeout(()=>URL.revokeObjectURL(u),1500);}
 
       function updateHudLabel(){const cn={off:'Linear ACES',arri:'ARRI Alexa 35',venice:'Sony Venice 2',red:'RED V-Raptor',imax:'IMAX 65mm'};document.getElementById('hudEngine').textContent=(cn[state.cinema.camera]||'Linear ACES')+(state.cameraCst!=='rec709'?' ['+state.cameraCst.toUpperCase()+']':'');document.getElementById('miniScopePeak').textContent=state.colorScience.toUpperCase();const t=[];if(state.relight.enabled&&state.nodes.mask)t.push('3D Gel '+state.relight.colorHex.toUpperCase());const so=FILM_STOCKS.find(f=>f.id===state.film.stock);if(so&&so.id!=='none'&&state.film.strength>0.01)t.push(so.name);document.getElementById('hudLutName').textContent=t.length?t.join(' • '):'Clean';}
